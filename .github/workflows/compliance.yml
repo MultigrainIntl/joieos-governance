@@ -11,6 +11,10 @@ name: JoieOS Compliance (central)
 on:
   workflow_call:
     inputs:
+      require_scope:
+        description: "Fail if the PR target has no trusted file scope"
+        type: boolean
+        default: false
       skip_build:
         description: "Skip the build/test step for repos with no runnable project"
         required: false
@@ -28,6 +32,58 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Check pull request against target policy
+        if: github.event_name == 'pull_request' || inputs.require_scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SOURCE: ${{ github.event.pull_request.head.ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.id == github.event.repository.id }}
+          REQUIRED: ${{ inputs.require_scope }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+          def reject(reason):
+              raise SystemExit('CONTROL-SCOPE-001: ' + reason)
+          base, head = os.environ['BASE'], os.environ['HEAD_SHA']
+          policy = '.github/joieos-scope.json'
+          def check():
+              if os.environ['GITHUB_EVENT_NAME'] != 'pull_request':
+                  reject('required scope needs a pull request')
+              entry = git('ls-tree', base, '--', policy)
+              if not entry and os.environ['REQUIRED'] == 'false':
+                  print('No target policy. No scope verdict.')
+                  return
+              if not entry.startswith(b'100644 blob '):
+                  reject('missing or invalid target policy')
+              rule = json.loads(git('show', base + ':' + policy))
+              if os.environ['SAME_REPO'] != 'true' or rule['branch'] != os.environ['SOURCE']:
+                  reject('source branch is outside target policy')
+              files = rule['files']
+              if not isinstance(files, list) or not files or not all(isinstance(p, str) and p for p in files):
+                  reject('expected exact file paths')
+              allowed = {p.encode() for p in files}
+              if any(p == policy.encode() or p.startswith(b'.github/workflows/') for p in allowed):
+                  reject('policy and workflow edits are reserved')
+              def paths(old, new):
+                  data = git('diff', '--no-renames', '--ignore-submodules=none', '--name-only', '-z', old, new)
+                  return set(data.split(b'\0')) - {b''}
+              common = git('merge-base', base, head).strip().decode()
+              # Check the proposed diff and the actual test merge, including both sides of renames.
+              changed = paths(common, head) | paths(base, 'HEAD')
+              if changed - allowed:
+                  reject('outside target policy: ' + repr(sorted(changed - allowed)))
+              for path in changed:
+                  for rev in (common, head, base, 'HEAD'):
+                      item = git('ls-tree', '-z', rev, '--', b':(literal)' + path)
+                      if item and not item.startswith((b'100644 blob ', b'100755 blob ')):
+                          reject('scope permits regular files only: ' + repr(path))
+              print('Matches target file list. Independent approval still required.')
+          check()
+          PY
 
       - name: Governance file present and linked
         run: |
