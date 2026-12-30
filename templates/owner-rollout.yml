@@ -1,0 +1,123 @@
+name: JoieOS owner rollout
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: Run pilot first. Batch requires independently verified live pilot.
+        required: true
+        default: pilot
+        options: [pilot, batch]
+      accepted:
+        type: boolean
+        description: I verified live owner creation, builder denial and required review with Claude
+        default: false
+permissions: {}
+concurrency:
+  group: joieos-owner
+  cancel-in-progress: false
+jobs:
+  protect:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'MultigrainIntl/joieos-owner' &&
+      github.event.repository.private == true &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == '179162371' &&
+      github.actor == 'MultigrainIntl' &&
+      github.triggering_actor == 'MultigrainIntl' &&
+      github.run_attempt == '1' &&
+      (inputs.mode == 'pilot' || (inputs.mode == 'batch' && inputs.accepted))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Verify approved code before loading credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --proto '=https' --max-time 30 -o rollout.py https://raw.githubusercontent.com/MultigrainIntl/joieos-governance/db623b3471cd68d89b0303fcef369947cb91c681/templates/rollout.py
+          echo 'b396bd6c3e43975f544391c429b4dce41b85c9ef36b042d01ee567b0c92ec07d  rollout.py' | sha256sum -c -
+      - name: Check rules and add missing protections
+        env:
+          MODE: ${{ inputs.mode }}
+          APPROVED: ${{ inputs.accepted }}
+          GH_TOKEN: ${{ inputs.mode == 'pilot' && secrets.JOIEOS_PILOT || inputs.mode == 'batch' && secrets.JOIEOS_BATCH || '' }}
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import os, runpy, sys, time
+          from types import SimpleNamespace
+          r = SimpleNamespace(**runpy.run_path("rollout.py"))
+          owner = 179162371
+          eligible = "720dc8728f917d5a884f1c7d703e640f2fa5cbe39cdaa72c444eff0b3578fb3b"
+          mode = os.environ["MODE"]
+
+          def check(ok, message):
+              if not ok:
+                  sys.exit(message)
+
+          def targets():
+              check(mode == "pilot" or (mode == "batch" and os.getenv("APPROVED") == "true"),
+                    "Pilot acceptance required")
+              check(os.getenv("GH_TOKEN","").startswith("github_pat_"), "Missing fine-grained owner token")
+              user = r.api("user")
+              check(user["id"] == owner and user["login"] == r.OWNER, "Unexpected owner")
+              rows = r.api("user/repos?affiliation=owner&visibility=all&per_page=100")
+              check(len(rows) < 100, "Truncated inventory")
+              repos = []
+              for repo in rows:
+                  check(repo["owner"]["id"] == owner and repo["owner"]["login"] == r.OWNER, "Wrong owner")
+                  key = r.digest(str(repo["id"]))
+                  if mode == "pilot" and key != r.PILOT:
+                      continue
+                  if key in {r.NO_WRITE, *r.BASELINE_HOLD} or repo["name"] == "joieos-owner":
+                      continue
+                  repos.append(repo)
+              ids = sorted({str(x["id"]) for x in repos})
+              if mode == "batch":
+                  check(len(ids) == len(repos) == 27 and r.digest(",".join(ids)) == eligible,
+                        "Expected exactly the approved 27 eligible repositories")
+              repos.sort(key=lambda x: r.digest(str(x["id"])) != r.PILOT)
+              check(repos and r.digest(str(repos[0]["id"])) == r.PILOT, "Pilot missing")
+              return repos
+
+          def effective(root):
+              rules = r.api(root + "/rulesets?includes_parents=true&per_page=100")
+              active = r.api(root + "/rules/branches/" + r.TARGET + "?per_page=100")
+              check(len(active) < 100 and len(rules) < 100, "Incomplete readback")
+              for spec in (r.creation(owner), r.CONFIG):
+                  ids = [x["id"] for x in rules if x["name"] == spec["name"]]
+                  check(len(ids) == 1, "Missing or duplicate rule")
+                  actual = {x["type"] for x in active if x.get("ruleset_id") == ids[0]}
+                  check(actual == {x["type"] for x in spec["rules"]}, "Rule not effective")
+
+          def run():
+              repos = targets()
+              for i, repo in enumerate(repos):
+                  pilot = i == 0
+                  print("Checking repository ID", int(repo["id"]), flush=True)
+                  status = r.inspect(repo, r.api)
+                  root = "repos/" + r.OWNER + "/" + repo["name"]
+                  if mode == "batch" and pilot:
+                      check(status == "verified", "Pilot must already be protected")
+                  for _ in range(2):
+                      if not isinstance(status, tuple):
+                          break
+                      check((mode == "pilot") == pilot, "Out of scope")
+                      check(r.inspect(repo, r.api) == status, "Preflight changed")
+                      spec = status[1]
+                      check(spec in (r.creation(owner), r.CONFIG), "Unexpected ruleset")
+                      created = r.api(root + "/rulesets", create=spec)
+                      time.sleep(1)
+                      saved = r.api(root + "/rulesets/" + str(int(created["id"])))
+                      check(r.matches(saved, spec), "Readback failed. Inspect before retrying")
+                      previous, status = status, r.inspect(repo, r.api)
+                      check(status != previous, "Creation unconfirmed")
+                  check(status == "verified", str(status))
+                  effective(root)
+                  print("Effective on reserved target", flush=True)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  print("Verified task-branch rules on", len(repos), "repositories.", file=summary)
+                  print("Three holds remain. Live builder and owner behavior needs separate proof.", file=summary)
+          run()
+          PY
