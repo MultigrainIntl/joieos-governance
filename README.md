@@ -26,13 +26,17 @@ And a `CLAUDE.md` that references JoieOS — see `templates/CLAUDE.md`.
 | `CONTROL-INHERIT-001` | The repo must carry a `CLAUDE.md` or `AGENTS.md` that references JoieOS |
 | `CONTROL-SECRET-001` | No server-side credential committed. Hard failure |
 | `CONTROL-SECRET-002` | Client-side Firebase/Maps keys noted, not failed — public by design |
-| `CONTROL-VERIFY-001` | An independent verification claim requires a populated verifier field. The check does not authenticate the reviewer. |
-| `CONTROL-SCOPE-001` | When configured, compare all changed paths with the specified baseline and exact file list. Both inputs must be provided together. |
+| `CONTROL-VERIFY-001` | `INDEPENDENTLY_VERIFIED` may not be claimed without naming the verifier |
+| `CONTROL-SCOPE-001` | For scoped pull requests, compare exact paths with the policy on the target commit. |
 | Build and tests | Run when the project defines them |
 
 Passing proves these checks only. It does not prove the product works.
 
-Scope checks use `scope_base` (a full commit SHA) and `allowed_files` (one literal path per line). With neither input, there is no file-scope verdict. The pilot uses a temporary baseline. Do not copy it to default branches. A caller that controls both inputs cannot establish its own authorization. The reviewer must verify the caller and scope against the approved change.
+## File scope for a controlled pilot
+
+On a protected target branch, set `require_scope: true` in the caller and supply `.github/joieos-scope.json` there with `{"branch":"work/example","files":["docs/example.md"]}`. Use only a dedicated work branch in the same repository. Missing or invalid scope blocks enrolled PRs. The comparison uses GitHub's event commit IDs. Policy and workflow edits are reserved. Missing policy on legacy callers yields no scope verdict. Push runs are not scope evidence.
+
+This checks paths only. Require a trusted caller, a separate builder with no workflow or administrative access, and independent review and owner approval of the exact final commit. Never delegate the owner session to a builder. Do not enable a single-branch policy on a shared target with concurrent work. Retire a pilot target after its task.
 
 ## Canonical protocol
 
