@@ -34,7 +34,7 @@ Passing proves these checks only. It does not prove the product works.
 
 ## File scope for a controlled pilot
 
-On a protected target branch, set `require_scope: true` in the caller and supply `.github/joieos-scope.json` there with `{"branch":"work/example","files":["docs/example.md"]}`. Use only a dedicated work branch in the same repository. Missing or invalid scope blocks enrolled PRs. The comparison uses GitHub's event commit IDs. Policy and workflow edits are reserved. Missing policy on legacy callers yields no scope verdict. Push runs are not scope evidence.
+On a task-specific protected target branch, use `on: pull_request` only and set `require_scope: true` in the caller and supply `.github/joieos-scope.json` there with `{"branch":"work/example","files":["docs/example.md"]}`. Use only a dedicated work branch in the same repository. Missing or invalid scope blocks enrolled PRs. The comparison uses GitHub's event commit IDs. Policy and workflow edits are reserved. Missing policy on legacy callers yields no scope verdict. Required scope rejects push and manual runs. Separate unscoped push jobs cannot establish scope compliance. The check covers regular files in the net change, including deletions. It does not screen intermediate commits. Use squash merge only for reviewed work. Create a fresh protected target for a new authorization instead of letting the work branch edit policy.
 
 This checks paths only. Require a trusted caller, a separate builder with no workflow or administrative access, and independent review and owner approval of the exact final commit. Never delegate the owner session to a builder. Do not enable a single-branch policy on a shared target with concurrent work. Retire a pilot target after its task.
 
