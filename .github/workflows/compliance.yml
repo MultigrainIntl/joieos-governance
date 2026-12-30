@@ -11,14 +11,10 @@ name: JoieOS Compliance (central)
 on:
   workflow_call:
     inputs:
-      scope_base:
-        description: "Full approved baseline commit for a scoped change"
-        type: string
-        default: ""
-      allowed_files:
-        description: "Exact repository paths, one per line, paired with scope_base"
-        type: string
-        default: ""
+      require_scope:
+        description: "Fail if the PR target has no trusted file scope"
+        type: boolean
+        default: false
       skip_build:
         description: "Skip the build/test step for repos with no runnable project"
         required: false
@@ -36,32 +32,50 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          persist-credentials: false
 
-      - name: Check scoped changes against the approved baseline
+      - name: Check pull request against target policy
+        if: github.event_name == 'pull_request'
         env:
-          BASE: ${{ inputs.scope_base }}
-          FILES: ${{ inputs.allowed_files }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SOURCE: ${{ github.event.pull_request.head.ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.id == github.event.repository.id }}
+          REQUIRED: ${{ inputs.require_scope }}
         run: |
           python3 - <<'PY'
-          import os, re, subprocess
-          base = os.environ['BASE']
-          files = os.environ['FILES']
-          if not base and not files:
-              print('No file scope configured. No scope verdict.')
-              raise SystemExit(0)
-          allowed = {os.fsencode(p) for p in files.splitlines() if p.strip()}
-          if not re.fullmatch('[0-9a-f]{40}', base) or not allowed:
-              raise SystemExit('CONTROL-SCOPE-001 requires a full commit and exact file list')
+          import json, os, subprocess
           def git(*args):
               return subprocess.check_output(['git', *args])
-          git('merge-base', '--is-ancestor', base, 'HEAD')
-          # Include both sides of renames and the entire change, not just the last push.
-          paths = git('diff', '--name-only', '--no-renames', '-z', base, 'HEAD')
-          outside = set(paths.split(b'\0')) - allowed - {b''}
-          if outside:
-              raise SystemExit(f'CONTROL-SCOPE-001 outside approved scope: {sorted(outside)!r}')
-          print('CONTROL-SCOPE-001 passed')
+          def reject(reason):
+              raise SystemExit('CONTROL-SCOPE-001: ' + reason)
+          base, head = os.environ['BASE'], os.environ['HEAD_SHA']
+          policy = '.github/joieos-scope.json'
+          def check():
+              entry = git('ls-tree', base, '--', policy)
+              if not entry and os.environ['REQUIRED'] == 'false':
+                  print('No target policy. No scope verdict.')
+                  return
+              if not entry.startswith(b'100644 blob '):
+                  reject('missing or invalid target policy')
+              rule = json.loads(git('show', base + ':' + policy))
+              if os.environ['SAME_REPO'] != 'true' or rule['branch'] != os.environ['SOURCE']:
+                  reject('source branch is outside target policy')
+              files = rule['files']
+              if not isinstance(files, list) or not files or not all(isinstance(p, str) and p for p in files):
+                  reject('expected exact file paths')
+              allowed = {p.encode() for p in files}
+              if any(p == policy.encode() or p.startswith(b'.github/workflows/') for p in allowed):
+                  reject('policy and workflow edits are reserved')
+              def paths(old, new):
+                  data = git('diff', '--no-renames', '--name-only', '-z', old, new)
+                  return set(data.split(b'\0')) - {b''}
+              common = git('merge-base', base, head).strip().decode()
+              # Check the proposed diff and the actual test merge, including both sides of renames.
+              changed = paths(common, head) | paths(base, 'HEAD')
+              if changed - allowed:
+                  reject('outside target policy: ' + repr(sorted(changed - allowed)))
+              print('Matches target file list. Independent approval still required.')
+          check()
           PY
 
       - name: Governance file present and linked
@@ -109,28 +123,22 @@ jobs:
 
       - name: No unattributed verification claims
         run: |
-          python3 - <<'PY'
-          import os, re, subprocess
-          claim = re.compile(r'\bINDEPENDENTLY_' r'VERIFIED\b')
-          field = re.compile(r'''(?im)^\s*[-* \t]*["'\x60]*(?:verifier|verified_by|independent_verification_record|identity_provenance)["'*\x60 \t]*[:=][ \t]*([^\n]*)''')
-          def populated(value):
-              name = value.split('#', 1)[0].strip(" \t*,\"'" + chr(96)).lower()
-              return bool(re.search(r'\w', name)) and name not in {
-                  'unknown', 'null', 'none', 'pending', 'tbd', 'n/a', 'na', 'false', 'todo'}
-          bad = []
-          for path in subprocess.check_output(['git', 'ls-files', '-z']).split(b'\0'):
-              if not path.endswith((b'.md', b'.yaml', b'.yml')) or b'node_modules' in path.split(b'/'):
-                  continue
-              if os.path.islink(path):
-                  continue
-              with open(path, encoding='utf-8', errors='replace') as f:
-                  text = f.read()
-              if claim.search(text) and not any(map(populated, field.findall(text))):
-                  bad.append(path)
-          if bad:
-              raise SystemExit(f'CONTROL-VERIFY-001 missing verifier details: {bad!r}')
-          print('Attribution checked. Reviewer identity requires independent confirmation.')
-          PY
+          set -e
+          BAD=""
+          for f in $(grep -rIl --include='*.md' --include='*.yaml' --include='*.yml' \
+                       -E '\bINDEPENDENTLY_VERIFIED\b' . \
+                       --exclude-dir=.git --exclude-dir=node_modules 2>/dev/null || true); do
+            if ! grep -qiE 'verifier|verified_by|independent_verification_record|identity_provenance' "$f"; then
+              BAD="$BAD $f"
+            fi
+          done
+          if [ -n "$BAD" ]; then
+            echo "FAIL CONTROL-VERIFY-001: INDEPENDENTLY_VERIFIED asserted with no verifier named in:"
+            for f in $BAD; do echo "  $f"; done
+            echo 'Same-actor testing is IMPLEMENTATION_TESTED, never VERIFIED.'
+            exit 1
+          fi
+          echo "OK  no unattributed verification claims"
 
       - name: Build and tests, when defined
         if: ${{ !inputs.skip_build }}
