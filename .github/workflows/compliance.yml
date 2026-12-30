@@ -34,7 +34,7 @@ jobs:
           fetch-depth: 0
 
       - name: Check pull request against target policy
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || inputs.require_scope
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -51,6 +51,8 @@ jobs:
           base, head = os.environ['BASE'], os.environ['HEAD_SHA']
           policy = '.github/joieos-scope.json'
           def check():
+              if os.environ['GITHUB_EVENT_NAME'] != 'pull_request':
+                  reject('required scope needs a pull request')
               entry = git('ls-tree', base, '--', policy)
               if not entry and os.environ['REQUIRED'] == 'false':
                   print('No target policy. No scope verdict.')
@@ -67,13 +69,18 @@ jobs:
               if any(p == policy.encode() or p.startswith(b'.github/workflows/') for p in allowed):
                   reject('policy and workflow edits are reserved')
               def paths(old, new):
-                  data = git('diff', '--no-renames', '--name-only', '-z', old, new)
+                  data = git('diff', '--no-renames', '--ignore-submodules=none', '--name-only', '-z', old, new)
                   return set(data.split(b'\0')) - {b''}
               common = git('merge-base', base, head).strip().decode()
               # Check the proposed diff and the actual test merge, including both sides of renames.
               changed = paths(common, head) | paths(base, 'HEAD')
               if changed - allowed:
                   reject('outside target policy: ' + repr(sorted(changed - allowed)))
+              for path in changed:
+                  for rev in (common, head, base, 'HEAD'):
+                      item = git('ls-tree', '-z', rev, '--', b':(literal)' + path)
+                      if item and not item.startswith((b'100644 blob ', b'100755 blob ')):
+                          reject('scope permits regular files only: ' + repr(path))
               print('Matches target file list. Independent approval still required.')
           check()
           PY
