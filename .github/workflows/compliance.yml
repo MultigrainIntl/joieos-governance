@@ -11,6 +11,14 @@ name: JoieOS Compliance (central)
 on:
   workflow_call:
     inputs:
+      scope_base:
+        description: "Full approved baseline commit for a scoped change"
+        type: string
+        default: ""
+      allowed_files:
+        description: "Exact repository paths, one per line, paired with scope_base"
+        type: string
+        default: ""
       skip_build:
         description: "Skip the build/test step for repos with no runnable project"
         required: false
@@ -28,6 +36,33 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check scoped changes against the approved baseline
+        env:
+          BASE: ${{ inputs.scope_base }}
+          FILES: ${{ inputs.allowed_files }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+          base = os.environ['BASE']
+          files = os.environ['FILES']
+          if not base and not files:
+              print('No file scope configured. No scope verdict.')
+              raise SystemExit(0)
+          allowed = {os.fsencode(p) for p in files.splitlines() if p.strip()}
+          if not re.fullmatch('[0-9a-f]{40}', base) or not allowed:
+              raise SystemExit('CONTROL-SCOPE-001 requires a full commit and exact file list')
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+          git('merge-base', '--is-ancestor', base, 'HEAD')
+          # Include both sides of renames and the entire change, not just the last push.
+          paths = git('diff', '--name-only', '--no-renames', '-z', base, 'HEAD')
+          outside = set(paths.split(b'\0')) - allowed - {b''}
+          if outside:
+              raise SystemExit(f'CONTROL-SCOPE-001 outside approved scope: {sorted(outside)!r}')
+          print('CONTROL-SCOPE-001 passed')
+          PY
 
       - name: Governance file present and linked
         run: |
@@ -74,22 +109,28 @@ jobs:
 
       - name: No unattributed verification claims
         run: |
-          set -e
-          BAD=""
-          for f in $(grep -rIl --include='*.md' --include='*.yaml' --include='*.yml' \
-                       -E '\bINDEPENDENTLY_VERIFIED\b' . \
-                       --exclude-dir=.git --exclude-dir=node_modules 2>/dev/null || true); do
-            if ! grep -qiE 'verifier|verified_by|independent_verification_record|identity_provenance' "$f"; then
-              BAD="$BAD $f"
-            fi
-          done
-          if [ -n "$BAD" ]; then
-            echo "FAIL CONTROL-VERIFY-001: INDEPENDENTLY_VERIFIED asserted with no verifier named in:"
-            for f in $BAD; do echo "  $f"; done
-            echo 'Same-actor testing is IMPLEMENTATION_TESTED, never VERIFIED.'
-            exit 1
-          fi
-          echo "OK  no unattributed verification claims"
+          python3 - <<'PY'
+          import os, re, subprocess
+          claim = re.compile(r'\bINDEPENDENTLY_' r'VERIFIED\b')
+          field = re.compile(r'''(?im)^\s*[-* \t]*["'\x60]*(?:verifier|verified_by|independent_verification_record|identity_provenance)["'*\x60 \t]*[:=][ \t]*([^\n]*)''')
+          def populated(value):
+              name = value.split('#', 1)[0].strip(" \t*,\"'" + chr(96)).lower()
+              return bool(re.search(r'\w', name)) and name not in {
+                  'unknown', 'null', 'none', 'pending', 'tbd', 'n/a', 'na', 'false', 'todo'}
+          bad = []
+          for path in subprocess.check_output(['git', 'ls-files', '-z']).split(b'\0'):
+              if not path.endswith((b'.md', b'.yaml', b'.yml')) or b'node_modules' in path.split(b'/'):
+                  continue
+              if os.path.islink(path):
+                  continue
+              with open(path, encoding='utf-8', errors='replace') as f:
+                  text = f.read()
+              if claim.search(text) and not any(map(populated, field.findall(text))):
+                  bad.append(path)
+          if bad:
+              raise SystemExit(f'CONTROL-VERIFY-001 missing verifier details: {bad!r}')
+          print('Attribution checked. Reviewer identity requires independent confirmation.')
+          PY
 
       - name: Build and tests, when defined
         if: ${{ !inputs.skip_build }}
