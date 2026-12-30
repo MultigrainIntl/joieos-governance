@@ -26,10 +26,13 @@ And a `CLAUDE.md` that references JoieOS — see `templates/CLAUDE.md`.
 | `CONTROL-INHERIT-001` | The repo must carry a `CLAUDE.md` or `AGENTS.md` that references JoieOS |
 | `CONTROL-SECRET-001` | No server-side credential committed. Hard failure |
 | `CONTROL-SECRET-002` | Client-side Firebase/Maps keys noted, not failed — public by design |
-| `CONTROL-VERIFY-001` | `INDEPENDENTLY_VERIFIED` may not be claimed without naming the verifier |
+| `CONTROL-VERIFY-001` | An independent verification claim requires a populated verifier field. The check does not authenticate the reviewer. |
+| `CONTROL-SCOPE-001` | When configured, compare all changed paths with the specified baseline and exact file list. Both inputs must be provided together. |
 | Build and tests | Run when the project defines them |
 
 Passing proves these checks only. It does not prove the product works.
+
+Scope checks use `scope_base` (a full commit SHA) and `allowed_files` (one literal path per line). With neither input, there is no file-scope verdict. The pilot uses a temporary baseline. Do not copy it to default branches. A caller that controls both inputs cannot establish its own authorization. The reviewer must verify the caller and scope against the approved change.
 
 ## Canonical protocol
 
