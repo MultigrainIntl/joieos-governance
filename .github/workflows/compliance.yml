@@ -34,13 +34,15 @@ jobs:
           fetch-depth: 0
 
       - name: Check pull request against target policy
-        if: github.event_name == 'pull_request' || inputs.require_scope
+        # Builder pushes cannot satisfy the gate. A builder PR keeps its scope
+        # requirement even when someone else updates it or reruns the check.
+        if: github.event_name == 'pull_request' || inputs.require_scope || github.actor == 'multigrain-joieos-builder[bot]'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SOURCE: ${{ github.event.pull_request.head.ref }}
           SAME_REPO: ${{ github.event.pull_request.head.repo.id == github.event.repository.id }}
-          REQUIRED: ${{ inputs.require_scope }}
+          REQUIRED: ${{ inputs.require_scope || github.actor == 'multigrain-joieos-builder[bot]' || github.event.pull_request.user.login == 'multigrain-joieos-builder[bot]' }}
         run: |
           python3 - <<'PY'
           import json, os, subprocess
