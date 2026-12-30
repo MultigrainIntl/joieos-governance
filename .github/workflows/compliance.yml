@@ -33,13 +33,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check pull request against target policy
+      - name: Enforce task scope from the trusted target
         # Builder pushes cannot satisfy the gate. A builder PR keeps its scope
         # requirement even when someone else updates it or reruns the check.
-        if: github.event_name == 'pull_request' || inputs.require_scope || github.actor == 'multigrain-joieos-builder[bot]'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TARGET: ${{ github.event.pull_request.base.ref }}
           SOURCE: ${{ github.event.pull_request.head.ref }}
           SAME_REPO: ${{ github.event.pull_request.head.repo.id == github.event.repository.id }}
           REQUIRED: ${{ inputs.require_scope || github.actor == 'multigrain-joieos-builder[bot]' || github.event.pull_request.user.login == 'multigrain-joieos-builder[bot]' }}
@@ -53,10 +53,22 @@ jobs:
           base, head = os.environ['BASE'], os.environ['HEAD_SHA']
           policy = '.github/joieos-scope.json'
           def check():
+              reserved = ('joieos-pilot-work-', 'joieos-pilot-target-')
               if os.environ['GITHUB_EVENT_NAME'] != 'pull_request':
-                  reject('required scope needs a pull request')
+                  # A parallel push or manual check must not certify a task proposal.
+                  if (os.environ['REQUIRED'] != 'false' or
+                          os.environ['GITHUB_REF_NAME'].lower().startswith(reserved) or
+                          git('ls-tree', 'HEAD', '--', policy)):
+                      reject('required scope needs a pull request')
+                  return
               entry = git('ls-tree', base, '--', policy)
               if not entry and os.environ['REQUIRED'] == 'false':
+                  # A proposal cannot create its own authority, even when a human
+                  # opens it or re-runs it. Provision policy on the trusted task target.
+                  if any(os.environ[k].lower().startswith(reserved) for k in ('TARGET', 'SOURCE')):
+                      reject('reserved task branch needs a trusted target policy')
+                  if any(git('ls-tree', rev, '--', policy) for rev in (head, 'HEAD')):
+                      reject('proposal cannot introduce its own scope policy')
                   print('No target policy. No scope verdict.')
                   return
               if not entry.startswith(b'100644 blob '):
@@ -68,8 +80,9 @@ jobs:
               if not isinstance(files, list) or not files or not all(isinstance(p, str) and p for p in files):
                   reject('expected exact file paths')
               allowed = {p.encode() for p in files}
-              if any(p == policy.encode() or p.startswith(b'.github/workflows/') for p in allowed):
-                  reject('policy and workflow edits are reserved')
+              reserved_files = {policy.encode(), b'CODEOWNERS', b'.github/CODEOWNERS', b'docs/CODEOWNERS'}
+              if any(p in reserved_files or p.startswith(b'.github/workflows/') for p in allowed):
+                  reject('policy, ownership and workflow edits are reserved')
               def paths(old, new):
                   data = git('diff', '--no-renames', '--ignore-submodules=none', '--name-only', '-z', old, new)
                   return set(data.split(b'\0')) - {b''}
